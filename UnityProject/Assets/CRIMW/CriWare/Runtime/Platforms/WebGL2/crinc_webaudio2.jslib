@@ -45,7 +45,10 @@
             totalExecutions: 0,
             totalLateExecutions: 0,
             maxLateness: 0,
-            lastFrameTime: 0
+            lastFrameTime: 0,
+
+            // SekaiGacha: real-time pacing of the ASR server, see executeMainFunction
+            pace: { due: 0, last: 0, budget: 0 }
         },
 
         // Initialize the enhanced timer system
@@ -94,7 +97,8 @@
             CriNcAsr.timing.lastExecutionTime = performance.now();
             CriNcAsr.timing.nextScheduledTime = CriNcAsr.timing.lastExecutionTime + CriNcAsr.timing.targetInterval;
             CriNcAsr.timing.lastFrameTime = CriNcAsr.timing.lastExecutionTime;
-            
+            CriNcAsr.timing.pace = { due: CriNcAsr.timing.lastExecutionTime, last: CriNcAsr.timing.lastExecutionTime, budget: CriNcAsr.timing.targetInterval };
+
             console.log("CriNcAsr: Starting enhanced timer");
             CriNcAsr.scheduleNextExecution();
         },
@@ -188,10 +192,26 @@
             // Update frame time tracking
             CriNcAsr.timing.lastFrameTime = executionStartTime;
             
+            // SekaiGacha: run the server by the real time elapsed. The SDK ran it once per timer
+            // callback, and callbacks that came late (main thread busy with a Unity frame) were
+            // skipped below, so less audio was rendered than played: the worklet buffer ran dry
+            // and the 300 % catch-up starved CRI's voices (audible stutter). Missed calls are now
+            // made up, at most 3 at once and 125 % of real time (bigger bursts starve the voices
+            // too); a backlog over 1 s (hidden tab, long stall) is dropped.
+            const pace = CriNcAsr.timing.pace;
+            const interval = CriNcAsr.timing.targetInterval;
+            pace.budget = Math.min(pace.budget + (executionStartTime - pace.last) * 1.25, 3 * interval);
+            pace.last = executionStartTime;
+            if (executionStartTime - pace.due > 1000) pace.due = executionStartTime;
+
             // Execute the actual main function
             let executionSuccess = true;
             try {
-                dynCall("v", CriNcAsr.mainFunc, []);
+                while (pace.due <= executionStartTime && pace.budget >= interval) {
+                    dynCall("v", CriNcAsr.mainFunc, []);
+                    pace.due += interval;
+                    pace.budget -= interval;
+                }
             } catch (error) {
                 console.error("CriNcAsr: Error in main function execution:", error);
                 executionSuccess = false;
@@ -444,15 +464,17 @@
             processor.ncvoice = null;
             
             // Add adaptive buffering properties (matching AudioWorklet)
-            processor.targetBufferSize = 2048;        // Start small for low latency
-            processor.maxBufferSize = 12000;          // Maximum allowed buffer
-            processor.minBufferSize = 2048;           // Minimum buffer size
+            // SekaiGacha: fixed 7200 samples (150 ms at 48 kHz; was 2048, adaptive up to 12000)
+            processor.targetBufferSize = 7200;
+            processor.maxBufferSize = 7200;
+            processor.minBufferSize = 7200;
             
             // Threshold levels (as percentages of target buffer)
             processor.stopRequestThreshold = 0.85;    // Stop requesting at 85% full
             processor.resumeRequestThreshold = 0.50;  // Resume requesting at 50% full
-            processor.criticalThreshold = 0.20;       // Critical at 20% full
-            processor.emergencyThreshold = 0.10;      // Emergency at 10% full
+            // SekaiGacha: 0 = 300 % catch-up off (was 0.20 / 0.10), see executeMainFunction
+            processor.criticalThreshold = 0;
+            processor.emergencyThreshold = 0;
             
             // State tracking
             processor.isRequestingData = true;
@@ -590,15 +612,17 @@
         this.destroyFlag = false;
         
         // Dynamic buffer management
-        this.targetBufferSize = 2048;        // Start small for low latency
-        this.maxBufferSize = 12000;          // Maximum allowed buffer
-        this.minBufferSize = 2048;           // Minimum buffer size
+        // SekaiGacha: fixed 7200 samples (150 ms at 48 kHz; was 2048, adaptive up to 12000)
+        this.targetBufferSize = 7200;
+        this.maxBufferSize = 7200;
+        this.minBufferSize = 7200;
         
         // Threshold levels (as percentages of target buffer)
         this.stopRequestThreshold = 0.85;    // Stop requesting at 85% full
         this.resumeRequestThreshold = 0.50;  // Resume requesting at 50% full
-        this.criticalThreshold = 0.20;       // Critical at 20% full
-        this.emergencyThreshold = 0.10;      // Emergency at 10% full
+        // SekaiGacha: 0 = 300 % catch-up off (was 0.20 / 0.10), see executeMainFunction
+        this.criticalThreshold = 0;
+        this.emergencyThreshold = 0;
         
         // State tracking
         this.isRequestingData = true;
